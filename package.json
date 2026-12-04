@@ -1,0 +1,14 @@
+{
+  "name": "easytrip",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "python server.py",
+    "dev:vite": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "vite": "latest"
+  }
+}

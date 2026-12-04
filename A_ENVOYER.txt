@@ -1,0 +1,3 @@
+ajoute les notes gnre prendre le bus est a cotéde prendre le tiket , mettre la note de l'entreprise
+
+fais aussi que l'image nomé "IMAGE\_DE\_FOND" soient mise en fond deriere le texte ect

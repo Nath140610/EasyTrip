@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ff6b21" />
+    <title>EasyTrip — Comparez votre voyage</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/additions.css" />
+    <link rel="stylesheet" href="/src/loader.css" />
+    <link rel="stylesheet" href="/src/polish.css" />
+  </head>
+  <body class="is-loading">
+    <div class="page-loader" role="status" aria-label="Chargement d’EasyTrip">
+      <div class="loader-panel loader-left"></div>
+      <div class="loader-panel loader-right"></div>
+      <div class="loader-logo"><span>↗</span><b>Easy<i>Trip</i></b><small>Votre voyage se prépare</small></div>
+    </div>
+    <header class="topbar">
+      <a class="brand" href="#"><span class="brand-mark">↗</span>Easy<span>Trip</span></a>
+      <nav><a href="#results">Comparer</a><a href="#how">Comment ça marche ?</a></nav>
+      <button class="help">Aide</button>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="eyebrow"><span></span> Voyager malin, simplement</div>
+        <h1>Le meilleur trajet,<br /><em>au meilleur prix</em></h1>
+        <p>Comparez les bus, trains et covoiturages pour composer le voyage qui vous ressemble.</p>
+      </section>
+
+      <section class="search-card" aria-label="Recherche d'itinéraire">
+        <div class="trip-type"><button class="active">Aller simple</button><button>Aller-retour</button></div>
+        <fieldset class="transport-options">
+          <legend>Moyens de transport</legend>
+          <label><input type="checkbox" name="transport" value="train" checked /><span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 11h14M9 21l-2-4M15 21l2-4M9 14h.01M15 14h.01"/></svg>Train</span></label>
+          <label><input type="checkbox" name="transport" value="bus" checked /><span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="14" rx="2"/><path d="M4 10h16M7 21v-4M17 21v-4M8 14h.01M16 14h.01"/></svg>Bus</span></label>
+          <label><input type="checkbox" name="transport" value="covoiturage" checked /><span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14v-5l-2-5H7l-2 5z"/><path d="M5 12h14M7 17v2M17 17v2"/></svg>Covoiturage</span></label>
+          <label><input type="checkbox" name="transport" value="avion" checked /><span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>Avion</span></label>
+        </fieldset>
+        <div class="form-grid">
+          <label class="field"><span class="field-icon departure">●</span><span class="field-label">Départ</span><input id="from" placeholder="Ville ou adresse de départ" /></label>
+          <div class="swap" aria-hidden="true">⇄</div>
+          <label class="field"><span class="field-icon arrival">●</span><span class="field-label">Arrivée</span><input id="to" placeholder="Ville ou adresse d’arrivée" /></label>
+          <label class="field compact"><span class="calendar">▣</span><span class="field-label">Date</span><input id="date" type="date" /></label>
+          <label class="field compact"><span class="clock">◷</span><span class="field-label">Heure de départ</span><input id="time" type="time" value="20:00" /></label>
+          <button id="search" class="search-button">Rechercher <span>→</span></button>
+        </div>
+      </section>
+
+      <section id="results" class="results-section">
+        <div id="trip-loader" class="trip-loader" role="status" aria-live="polite" aria-label="Recherche des trajets" hidden>
+          <div class="loader-wrap">
+            <div class="loader"><div id="trip-loader-fill" class="loader-fill"></div></div>
+            <span class="loader-sr-only">Recherche des meilleurs trajets en cours…</span>
+            <p aria-hidden="true">Recherche des meilleurs trajets…</p>
+          </div>
+        </div>
+        <div class="results-heading"><div><p class="section-kicker">Itinéraires trouvés</p><h2>Où souhaitez-vous aller ?</h2><p id="result-context" class="muted"></p></div><button class="filter-button">Filtres</button></div>
+        <div class="sort-row"><span id="count">3 options disponibles</span><div class="sort-tabs"><button class="selected">Meilleur prix</button><button>Plus rapide</button><button>Moins de changements</button></div></div>
+        <div id="itineraries" class="itineraries"></div>
+      </section>
+
+      <section id="how" class="how"><span class="section-kicker">EasyTrip en 3 étapes</span><h2>Un voyage sans prise de tête</h2><div class="steps"><article><b>01</b><h3>Vous cherchez</h3><p>Indiquez votre départ, votre arrivée et l'heure à laquelle vous souhaitez partir.</p></article><article><b>02</b><h3>On compare</h3><p>Nous assemblons les meilleures combinaisons de transport pour vous.</p></article><article><b>03</b><h3>Vous réservez</h3><p>Choisissez votre trajet et achetez chaque billet directement auprès du transporteur.</p></article></div></section>
+    </main>
+    <footer><a class="brand" href="#"><span class="brand-mark">↗</span>Easy<span>Trip</span></a><span>Vos voyages commencent ici.</span><a href="https://github.com/SNCFdevelopers/API-trains-sncf" target="_blank" rel="noreferrer">Documentation API trains SNCF</a><span>© 2026 EasyTrip</span></footer>
+    <template id="route-template"><article class="route-card"><div class="route-top"><div class="badge"></div><div class="route-summary"><div class="times"><strong class="start"></strong><span class="line"></span><strong class="end"></strong></div><div class="places"><span class="from-place"></span><span class="duration"></span><span class="to-place"></span></div></div><div class="price-block"><small>Tarif</small><strong class="price"></strong></div><button class="details">Voir le détail <span>⌄</span></button></div><div class="route-detail"><div class="segments"></div><button type="button" class="buy-all">Acheter tous les billets <span class="buy-total"></span></button><div class="booking-note">Le paiement se fait sur le site officiel de chaque transporteur.</div></div></article></template>
+    <dialog id="checkout" class="checkout">
+      <form method="dialog" class="checkout-close"><button aria-label="Fermer">×</button></form>
+      <p class="section-kicker">Vos billets</p>
+      <h3 id="checkout-title">Acheter tous les billets</h3>
+      <p class="muted" id="checkout-hint"></p>
+      <ol id="checkout-list" class="checkout-list"></ol>
+      <div class="checkout-total"><span>Total</span><strong id="checkout-total"></strong></div>
+      <button type="button" id="checkout-open-all" class="search-button checkout-go">Aller au paiement →</button>
+      <p class="muted checkout-blocked" id="checkout-blocked" hidden>Votre navigateur a bloqué l’ouverture de plusieurs onglets : utilisez les boutons « Payer » ci-dessus, ou autorisez les fenêtres pop-up pour ce site.</p>
+    </dialog>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
+
