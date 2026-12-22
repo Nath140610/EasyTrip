@@ -3,7 +3,7 @@
 - Sur Render : PostgreSQL, dès que DATABASE_URL est définie (voir render.yaml).
 - En local : un fichier SQLite, data/easytrip.db, sans rien installer.
 
-Une seule table utile, `releves`, bornée à MAX_ROWS lignes. Aucune donnée
+La table principale, `releves`, est bornée à MAX_ROWS lignes. Aucune donnée
 personnelle n'y entre : ni adresse IP, ni adresse saisie, seulement des villes.
 Une panne de la base ne doit jamais bloquer une recherche : les fonctions
 publiques journalisent l'erreur et renvoient une valeur vide.
@@ -35,6 +35,9 @@ SCHEMA = (
         low REAL, high REAL, exact INTEGER NOT NULL, seen_at TEXT NOT NULL,
         PRIMARY KEY (origin, destination, travel_date, mode, depart, company))""",
     "CREATE TABLE IF NOT EXISTS etat (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)",
+    # Clés de l'API publique : l'empreinte seulement, jamais la clé.
+    """CREATE TABLE IF NOT EXISTS cles (
+        empreinte TEXT PRIMARY KEY, jour TEXT NOT NULL, appels INTEGER NOT NULL, vue_le TEXT NOT NULL)""",
 )
 
 _ready = False
@@ -163,3 +166,38 @@ def set_state(key: str, value: str) -> None:
     with _connection() as connection:
         connection.execute(_sql("INSERT INTO etat (cle, valeur) VALUES (?, ?) "
                                 "ON CONFLICT (cle) DO UPDATE SET valeur = excluded.valeur"), (key, value))
+
+
+# Clés de l'API publique (api.py). Ces fonctions lèvent si la base est injoignable.
+
+def add_key(digest: str, maximum: int) -> bool:
+    """Enregistre une clé, après avoir retiré celles inutilisées depuis 90 jours."""
+    moment = now()
+    with _connection() as connection:
+        connection.execute(_sql("DELETE FROM cles WHERE vue_le < ?"), ((moment - timedelta(days=90)).isoformat(),))
+        if connection.execute("SELECT COUNT(*) FROM cles").fetchone()[0] >= maximum:
+            return False
+        connection.execute(_sql("INSERT INTO cles (empreinte, jour, appels, vue_le) VALUES (?, '', 0, ?)"),
+                           (digest, moment.isoformat()))
+    return True
+
+
+def key_usage(digest: str, today: str) -> int | None:
+    """Appels du jour, ou None si la clé n'existe pas."""
+    with _connection() as connection:
+        row = connection.execute(_sql("SELECT jour, appels FROM cles WHERE empreinte = ?"), (digest,)).fetchone()
+    return None if row is None else row[1] if row[0] == today else 0
+
+
+def count_call(digest: str, today: str, limit: int) -> bool:
+    """Compte un appel en une seule requête : deux appels simultanés ne dépassent pas la limite."""
+    with _connection() as connection:
+        return connection.execute(
+            _sql("UPDATE cles SET appels = CASE WHEN jour = ? THEN appels + 1 ELSE 1 END, jour = ?, vue_le = ? "
+                 "WHERE empreinte = ? AND (jour <> ? OR appels < ?)"),
+            (today, today, now().isoformat(), digest, today, limit)).rowcount == 1
+
+
+def delete_key(digest: str) -> None:
+    with _connection() as connection:
+        connection.execute(_sql("DELETE FROM cles WHERE empreinte = ?"), (digest,))
