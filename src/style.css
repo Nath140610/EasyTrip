@@ -31,14 +31,11 @@ small{font-size:.8125rem}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 button,a,.field,.transport-options span{transition:background-color .15s var(--ease),color .15s var(--ease),border-color .15s var(--ease)}
 
-/* Le ciel : la photo à droite, son dégradé prolongé à gauche sous le texte */
-.sky{position:relative;isolation:isolate;height:600px;color:#fff;overflow:hidden;
-  background:linear-gradient(#01568f 0,#1a69ab 12%,#3b85c6 26%,#62a2d6 40%,#8fc2e6 54%,#c0dcec 72%,#dfe5e9 100%)}
-.sky::before{content:"";position:absolute;z-index:-2;inset:0 0 0 auto;width:min(100%,960px);
-  background:url("/IMAGE_DE_FOND.jpg") center/cover;transform:scaleX(-1);
-  -webkit-mask-image:linear-gradient(90deg,#000 55%,transparent);mask-image:linear-gradient(90deg,#000 55%,transparent)}
+/* Le viaduc : ciel calme à gauche pour le texte, train à droite */
+.sky{position:relative;isolation:isolate;height:600px;color:#fff;overflow:hidden;background:#2277c7}
+.sky::before{content:"";position:absolute;z-index:-2;inset:0;background:url("/IMAGE_DE_FOND.jpg") 100% 32%/cover}
 .sky::after{content:"";position:absolute;z-index:-1;inset:0;
-  background:linear-gradient(transparent 70%,var(--page) 99%),linear-gradient(90deg,rgba(0,58,104,.72),rgba(0,58,104,.5) 38%,transparent 66%)}
+  background:linear-gradient(transparent 76%,var(--page) 99%),linear-gradient(rgba(0,45,92,.55),transparent 30%),linear-gradient(90deg,rgba(0,45,92,.72),rgba(0,45,92,.5) 36%,transparent 62%)}
 .topbar,.hero,main,footer{width:min(1120px,100% - 48px);margin-inline:auto}
 .topbar{height:72px;display:flex;align-items:center;justify-content:space-between}
 .brand{display:flex;border-radius:8px}
@@ -161,6 +158,8 @@ footer span{margin-right:auto}
 .checkout>.button-primary{width:100%}
 
 @media(max-width:960px){
+  .sky::before{background-position:35% 32%}
+  .sky::after{background:linear-gradient(transparent 76%,var(--page) 99%),linear-gradient(90deg,rgba(0,45,92,.76),rgba(0,45,92,.62) 60%,rgba(0,45,92,.2))}
   .form-grid{flex-wrap:wrap}
   .places-fields{flex-basis:100%}
   .form-grid>.field{flex:1 1 140px}
@@ -171,8 +170,8 @@ footer span{margin-right:auto}
 @media(max-width:640px){
   .topbar,.hero,main,footer{width:calc(100% - 32px)}
   .sky{height:560px}
-  .sky::before{width:100%;top:auto;bottom:72px;height:300px;-webkit-mask-image:linear-gradient(transparent,#000 40%);mask-image:linear-gradient(transparent,#000 40%)}
-  .sky::after{background:linear-gradient(transparent 78%,var(--page) 99%),linear-gradient(rgba(0,58,104,.6) 45%,transparent 75%)}
+  .sky::before{inset:auto 0 0;height:340px;background-position:88% 50%;-webkit-mask-image:linear-gradient(transparent,#000 35%);mask-image:linear-gradient(transparent,#000 35%)}
+  .sky::after{background:linear-gradient(transparent 82%,var(--page) 99%),linear-gradient(rgba(0,45,92,.62) 48%,transparent 68%)}
   .topbar{height:64px}
   nav a{padding:12px 8px}
   nav a:first-child{display:none}
