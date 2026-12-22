@@ -11,6 +11,9 @@ VRAIS horaires, obtenus en direct auprès d'API publiques et gratuites
   horaires réels des trains (SNCF, TGV INOUI, OUIGO, TER, Trenitalia...) et des
   cars longue distance (FlixBus, BlaBlaCar Bus...), à partir des données
   ouvertes publiées par les transporteurs.
+- Collecte : un fil d'arrière-plan relève régulièrement prix et horaires et les
+  range dans une petite base (voir collector.py et store.py), publiée sur
+  GET /api/departures.
 - OSRM (https://project-osrm.org) : distance et durée réelles par la route,
   utilisées pour le covoiturage.
 
@@ -31,10 +34,12 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote_plus, urlencode, urlparse
+from urllib.parse import quote_plus, unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
+import collector
 import prices
+import store
 
 try:
     from zoneinfo import ZoneInfo
@@ -48,8 +53,17 @@ ROOT = Path(__file__).resolve().parent
 PORT = int(os.environ.get("PORT") or os.environ.get("EASYTRIP_PORT", "8000"))
 HOST = os.environ.get("EASYTRIP_HOST") or ("0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
 # Seuls ces fichiers sont publics : jamais .env, server.py ou data/.
-PUBLIC_FILES = {"/", "/index.html", "/IMAGE_DE_FOND.jpg", "/favicon.ico"}
-PUBLIC_PREFIXES = ("/src/",)
+PUBLIC_FILES = {"/", "/index.html", "/IMAGE_DE_FOND.jpg"}
+PUBLIC_PREFIXES = ("/src/", "/assets/")
+
+
+def is_public(raw_path: str) -> bool:
+    """Le chemin est décodé avant d'être contrôlé, sinon %2e%2e contourne le test."""
+    path = unquote(urlparse(raw_path).path)
+    if path in PUBLIC_FILES:
+        return True
+    return (path.startswith(PUBLIC_PREFIXES) and not path.endswith("/")
+            and ".." not in path and "\\" not in path)
 
 TRANSITOUS_URL = "https://api.transitous.org/api/v1"
 OSRM_URL = "https://router.project-osrm.org/route/v1/driving"
@@ -141,7 +155,8 @@ def geocode(query: str) -> dict:
         raise ValueError(f"Lieu introuvable : {query}.")
     # Une ville (PLACE) est plus pertinente qu'un arrêt homonyme à l'étranger.
     best = next((item for item in results if item.get("type") == "PLACE"), results[0])
-    place = {"name": best.get("name") or query, "lat": float(best["lat"]), "lon": float(best["lon"])}
+    place = {"name": best.get("name") or query, "lat": float(best["lat"]), "lon": float(best["lon"]),
+             "city": best.get("type") == "PLACE"}
     _GEOCODE_CACHE[key] = place
     return place
 
@@ -294,10 +309,12 @@ def build_transit_route(itinerary: dict, legs: list, main_legs: list, kind: str,
         })
 
     offers = [offer for ticket in tickets for offer in ticket["offers"]]
+    total = (None, None, False)  # prix complet connu, en nombres : tri et relevés
     priced = [offer for offer in offers if offer["low"] is not None]
     if offers and len(priced) == len(offers):
         low, high = sum(o["low"] for o in priced), sum(o["high"] for o in priced)
-        price = prices.euros(low) if all(o["exact"] for o in priced) else prices.euro_range(low, high)
+        total = (low, high, all(o["exact"] for o in priced))
+        price = prices.euros(low) if total[2] else prices.euro_range(low, high)
     elif priced:
         price = f"dès {sum(o['low'] for o in priced):.0f} €"
     elif any(o.get("text") == "Complet" for o in offers):
@@ -322,6 +339,9 @@ def build_transit_route(itinerary: dict, legs: list, main_legs: list, kind: str,
         "transfers": itinerary.get("transfers", 0), "price": price,
         "booking_name": tickets[0]["seller"], "booking_url": tickets[0]["url"],
         "tickets": tickets, "segments": segments, "source": "transitous",
+        "changes": len(main_legs) - 1, "mode": kind, "minutes": round(itinerary.get("duration", 0) / 60),
+        "low": total[0], "high": total[1], "exact": total[2],
+        "company": " + ".join(dict.fromkeys(leg.get("agencyName") or "Transporteur" for leg in main_legs)),
     }
 
 
@@ -362,7 +382,8 @@ def blablacar_routes(origin: dict, destination: dict, departure: datetime) -> li
                 "cost": prices.euros(amount),
                 "note": f"Trajet réel publié sur BlaBlaCar{(' · ' + vehicle) if vehicle else ''}. Prix fixé par le conducteur.",
             }],
-            "source": "blablacar",
+            "source": "blablacar", "mode": "car", "low": amount,
+            "minutes": round((arrive - leave).total_seconds() / 60),
         })
     return routes
 
@@ -397,7 +418,7 @@ def car_search(origin: dict, destination: dict, departure: datetime, travel_date
             "note": (f"Trajet routier réel : {round(km)} km, {readable_duration(minutes)} sans pause (OSRM). "
                      "Prix estimé : ajoutez BLABLACAR_API_KEY dans .env pour les vrais trajets et prix."),
         }],
-        "source": "osrm",
+        "source": "osrm", "mode": "car", "low": low, "minutes": round(minutes),
     }]
 
 
@@ -424,7 +445,7 @@ def plane_search(origin: dict, destination: dict, departure: datetime, travel_da
             "note": (f"{round(km)} km à vol d'oiseau. Les horaires de vols ne sont pas disponibles en "
                      "données ouvertes : consultez les vols réels sur Google Flights."),
         }],
-        "source": "estimate",
+        "source": "estimate", "mode": "plane", "low": None, "minutes": round(minutes),
     }]
 
 
@@ -432,7 +453,7 @@ def plane_search(origin: dict, destination: dict, departure: datetime, travel_da
 # Orchestration
 # --------------------------------------------------------------------------
 
-def search_routes(payload: dict, train_only: bool = False) -> tuple[list[dict], list[str]]:
+def search_routes(payload: dict, train_only: bool = False) -> tuple[list[dict], list[str], dict | None]:
     origin_text, destination_text = str(payload.get("from", "")).strip(), str(payload.get("to", "")).strip()
     if not origin_text or not destination_text:
         raise ValueError("Les champs 'from' et 'to' sont obligatoires.")
@@ -482,9 +503,11 @@ def search_routes(payload: dict, train_only: bool = False) -> tuple[list[dict], 
                 warnings.append(f"{label} : aucun départ trouvé autour de cette heure.")
             routes.extend(found)
 
-    for index, route in enumerate(routes):
-        route["tone"] = ("orange", "dark", "green")[index % 3]
-    return routes, warnings
+    lowest = None
+    if origin["city"] and destination["city"]:  # jamais une adresse personnelle
+        store.save(collector.to_rows(routes, origin["name"], destination["name"], travel_date))
+        lowest = store.lowest(origin["name"], destination["name"])
+    return routes, warnings, lowest
 
 
 class EasyTripHandler(SimpleHTTPRequestHandler):
@@ -518,14 +541,16 @@ class EasyTripHandler(SimpleHTTPRequestHandler):
         if urlparse(self.path).path == "/api/health":
             self.send_json(HTTPStatus.OK, {"status": "ok", "source": "live"})
             return
-        path = urlparse(self.path).path
-        if path not in PUBLIC_FILES and not (path.startswith(PUBLIC_PREFIXES) and ".." not in path):
+        if urlparse(self.path).path == "/api/departures":
+            self.send_json(HTTPStatus.OK, collector.board())
+            return
+        if not is_public(self.path):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Introuvable."})
             return
         super().do_GET()
 
     def do_HEAD(self) -> None:
-        if urlparse(self.path).path in PUBLIC_FILES:
+        if is_public(self.path):
             super().do_HEAD()
         else:
             self.send_response(HTTPStatus.NOT_FOUND)
@@ -543,8 +568,9 @@ class EasyTripHandler(SimpleHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("Le corps de la requête doit être un objet JSON.")
-            routes, warnings = search_routes(payload, path.endswith("train-itineraries"))
-            self.send_json(HTTPStatus.OK, {"routes": routes, "source": "live", "warnings": warnings})
+            routes, warnings, lowest = search_routes(payload, path.endswith("train-itineraries"))
+            self.send_json(HTTPStatus.OK, {"routes": routes, "source": "live", "warnings": warnings,
+                                            "lowest": lowest})
         except (json.JSONDecodeError, ValueError) as error:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
         except LiveSearchError as error:
@@ -557,6 +583,9 @@ if __name__ == "__main__":
     prices.preload_sncf_fares()
     print("Recherche en direct : Transitous (horaires), FlixBus (prix), grilles SNCF (prix), OSRM (route).")
     print("Covoiturage BlaBlaCar : " + ("prix réels activés." if BLABLACAR_API_KEY else "ajoutez BLABLACAR_API_KEY dans .env pour les prix réels."))
+    collecting = collector.start(geocode, transit_search, PARIS)
+    print("Collecte automatique : " + ("activée, base " + ("PostgreSQL." if store.DATABASE_URL else "SQLite locale.")
+                                       if collecting else "désactivée (COLLECTE=0)."), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
