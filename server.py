@@ -23,10 +23,13 @@ renvoie donc vers le site officiel du vendeur pour le tarif et l'achat.
 
 from __future__ import annotations
 
+import hmac
 import json
 import math
 import os
 import re
+import threading
+import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date as date_type, datetime, timedelta, timezone
@@ -34,10 +37,11 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote_plus, unquote, urlencode, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 import collector
+import places
 import prices
 import store
 
@@ -53,7 +57,7 @@ ROOT = Path(__file__).resolve().parent
 PORT = int(os.environ.get("PORT") or os.environ.get("EASYTRIP_PORT", "8000"))
 HOST = os.environ.get("EASYTRIP_HOST") or ("0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
 # Seuls ces fichiers sont publics : jamais .env, server.py ou data/.
-PUBLIC_FILES = {"/", "/index.html", "/IMAGE_DE_FOND.jpg"}
+PUBLIC_FILES = {"/", "/staff", "/staff/", "/staff/index.html", "/index.html", "/IMAGE_DE_FOND.jpg"}
 PUBLIC_PREFIXES = ("/src/", "/assets/")
 
 
@@ -87,6 +91,41 @@ def env_value(name: str) -> str:
 BLABLACAR_API_KEY = env_value("BLABLACAR_API_KEY")
 if BLABLACAR_API_KEY.startswith("collez_"):
     BLABLACAR_API_KEY = ""
+
+# Panneau /staff/ : sans mot de passe défini, il reste fermé.
+STAFF_PASSWORD = env_value("STAFF_PASSWORD")
+STAFF_MIN_LENGTH = 10
+STAFF_MAX_FAILURES = 10  # essais ratés par minute, tous visiteurs confondus
+STAFF_PAGE = 50
+_staff_failures: list[float] = []
+_staff_lock = threading.Lock()
+
+
+def staff_refusal(password: object) -> tuple[int, str] | None:
+    """None si le mot de passe est bon, sinon (statut HTTP, message)."""
+    if len(STAFF_PASSWORD) < STAFF_MIN_LENGTH:
+        return HTTPStatus.SERVICE_UNAVAILABLE, (
+            f"Panneau fermé : définissez STAFF_PASSWORD ({STAFF_MIN_LENGTH} caractères minimum) dans les réglages du serveur.")
+    with _staff_lock:
+        recent = time.monotonic() - 60
+        _staff_failures[:] = [moment for moment in _staff_failures if moment > recent]
+        if len(_staff_failures) >= STAFF_MAX_FAILURES:
+            return HTTPStatus.TOO_MANY_REQUESTS, "Trop d'essais ratés. Attendez une minute."
+        if not hmac.compare_digest(str(password or "").encode(), STAFF_PASSWORD.encode()):
+            _staff_failures.append(time.monotonic())
+            return HTTPStatus.UNAUTHORIZED, "Mot de passe incorrect."
+    return None
+
+
+def staff_answer(payload: dict) -> dict:
+    """Applique le réglage demandé, puis renvoie l'état et une page de relevés."""
+    if isinstance(payload.get("active"), bool):
+        collector.set_active(payload["active"])
+    offset = payload.get("offset")
+    offset = offset if isinstance(offset, int) and 0 <= offset <= store.MAX_ROWS * 2 else 0
+    total, rows = store.page(offset, STAFF_PAGE)
+    return {**collector.status(), "total": total, "limit": store.MAX_ROWS, "rows": rows}
+
 
 # Valeurs envoyées par le formulaire web -> type de recherche.
 MODE_ALIASES = {"covoiturage": "car", "voiture": "car", "avion": "plane", "car": "car",
@@ -143,22 +182,62 @@ def normalized(value: object) -> str:
 # --------------------------------------------------------------------------
 
 _GEOCODE_CACHE: dict[str, dict] = {}
+_PLACES_CACHE: dict[str, list] = {}
+CACHE_LIMIT = 2000
+
+
+def remember(cache: dict, key: str, value: object) -> None:
+    if len(cache) >= CACHE_LIMIT:
+        cache.clear()
+    cache[key] = value
+
+
+def geocode_results(text: str) -> list[dict]:
+    results = fetch_json(f"{TRANSITOUS_URL}/geocode?{urlencode({'text': text, 'language': 'fr'})}")
+    return results if isinstance(results, list) else []
+
+
+def to_place(result: dict) -> dict:
+    return {"name": result.get("name") or "", "label": places.label(result), "lat": float(result["lat"]),
+            "lon": float(result["lon"]), "city": result.get("type") == "PLACE"}
 
 
 def geocode(query: str) -> dict:
-    """Transforme une ville/adresse saisie en coordonnées réelles."""
+    """Transforme une ville/adresse saisie en coordonnées réelles.
+
+    « Saint-Denis (93) » choisit la ville du bon département.
+    """
     key = normalized(query)
     if key in _GEOCODE_CACHE:
         return _GEOCODE_CACHE[key]
-    results = fetch_json(f"{TRANSITOUS_URL}/geocode?{urlencode({'text': query, 'language': 'fr'})}")
-    if not isinstance(results, list) or not results:
+    text, hint = places.split_query(query)
+    results = geocode_results(text)
+    if hint:
+        results = [item for item in results if places.matches(item, hint)]
+    if not results:
         raise ValueError(f"Lieu introuvable : {query}.")
     # Une ville (PLACE) est plus pertinente qu'un arrêt homonyme à l'étranger.
-    best = next((item for item in results if item.get("type") == "PLACE"), results[0])
-    place = {"name": best.get("name") or query, "lat": float(best["lat"]), "lon": float(best["lon"]),
-             "city": best.get("type") == "PLACE"}
-    _GEOCODE_CACHE[key] = place
+    place = to_place(next((item for item in results if item.get("type") == "PLACE"), results[0]))
+    remember(_GEOCODE_CACHE, key, place)
     return place
+
+
+def suggest(text: str) -> list[str]:
+    """Villes proposées pendant la saisie, avec leur département."""
+    text = places.split_query(text)[0][:80]
+    key = normalized(text)
+    if len(key) < 2:
+        return []
+    if key not in _PLACES_CACHE:
+        found = {}
+        for item in geocode_results(text):
+            if item.get("type") == "PLACE":
+                place = to_place(item)
+                found.setdefault(place["label"], place)
+        for label, place in found.items():  # la ville choisie est retrouvée sans nouvelle requête
+            remember(_GEOCODE_CACHE, normalized(label), place)
+        remember(_PLACES_CACHE, key, list(found)[:6])
+    return _PLACES_CACHE[key]
 
 
 def crow_distance_km(first: dict, second: dict) -> float:
@@ -453,7 +532,7 @@ def plane_search(origin: dict, destination: dict, departure: datetime, travel_da
 # Orchestration
 # --------------------------------------------------------------------------
 
-def search_routes(payload: dict, train_only: bool = False) -> tuple[list[dict], list[str], dict | None]:
+def search_routes(payload: dict, train_only: bool = False) -> dict:
     origin_text, destination_text = str(payload.get("from", "")).strip(), str(payload.get("to", "")).strip()
     if not origin_text or not destination_text:
         raise ValueError("Les champs 'from' et 'to' sont obligatoires.")
@@ -505,9 +584,10 @@ def search_routes(payload: dict, train_only: bool = False) -> tuple[list[dict], 
 
     lowest = None
     if origin["city"] and destination["city"]:  # jamais une adresse personnelle
-        store.save(collector.to_rows(routes, origin["name"], destination["name"], travel_date))
-        lowest = store.lowest(origin["name"], destination["name"])
-    return routes, warnings, lowest
+        store.save(collector.to_rows(routes, origin["label"], destination["label"], travel_date))
+        lowest = store.lowest(origin["label"], destination["label"])
+    return {"routes": routes, "warnings": warnings, "lowest": lowest,
+            "from": origin["label"], "to": destination["label"]}
 
 
 class EasyTripHandler(SimpleHTTPRequestHandler):
@@ -544,6 +624,13 @@ class EasyTripHandler(SimpleHTTPRequestHandler):
         if urlparse(self.path).path == "/api/departures":
             self.send_json(HTTPStatus.OK, collector.board())
             return
+        if urlparse(self.path).path == "/api/places":
+            text = parse_qs(urlparse(self.path).query).get("q", [""])[0]
+            try:
+                self.send_json(HTTPStatus.OK, {"places": suggest(text)})
+            except LiveSearchError as error:
+                self.send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
+            return
         if not is_public(self.path):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Introuvable."})
             return
@@ -556,9 +643,22 @@ class EasyTripHandler(SimpleHTTPRequestHandler):
             self.send_response(HTTPStatus.NOT_FOUND)
             self.end_headers()
 
+    def answer_staff(self, payload: dict) -> None:
+        refusal = staff_refusal(payload.get("password"))
+        if refusal:
+            self.send_json(refusal[0], {"error": refusal[1]})
+            return
+        try:
+            answer = staff_answer(payload)
+        except Exception as error:
+            print(f"Panneau staff : base injoignable ({type(error).__name__}).", flush=True)
+            self.send_json(HTTPStatus.BAD_GATEWAY, {"error": "La base de données ne répond pas. Rien n'a été confirmé."})
+            return
+        self.send_json(HTTPStatus.OK, answer)
+
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        if path not in {"/api/itineraries", "/api/train-itineraries"}:
+        if path not in {"/api/itineraries", "/api/train-itineraries", "/api/staff"}:
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Route introuvable."})
             return
         try:
@@ -568,9 +668,11 @@ class EasyTripHandler(SimpleHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("Le corps de la requête doit être un objet JSON.")
-            routes, warnings, lowest = search_routes(payload, path.endswith("train-itineraries"))
-            self.send_json(HTTPStatus.OK, {"routes": routes, "source": "live", "warnings": warnings,
-                                            "lowest": lowest})
+            if path == "/api/staff":
+                self.answer_staff(payload)
+                return
+            found = search_routes(payload, path.endswith("train-itineraries"))
+            self.send_json(HTTPStatus.OK, {**found, "source": "live"})
         except (json.JSONDecodeError, ValueError) as error:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
         except LiveSearchError as error:

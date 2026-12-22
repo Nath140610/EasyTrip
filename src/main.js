@@ -23,6 +23,7 @@ const shortDate = value => new Intl.DateTimeFormat('fr-FR', { weekday: 'short', 
 const euros = value => new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', minimumFractionDigits: Number.isInteger(value) ? 0 : 2 }).format(value);
 const duration = minutes => minutes >= 60 ? `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}` : `${minutes} min`;
 // « SNCF VOYAGEURS », « FlixBus-eu » : noms bruts des données ouvertes.
+const shortPlace = label => label.replace(/\(.+, (\w+)\)$/, '($1)');
 const companyName = text => String(text || '').replace(/-eu\b/g, '').replace(/\b[A-Z]{5,}\b/g, word => word[0] + word.slice(1).toLowerCase());
 const changesLabel = count => count === 0 ? 'direct' : `${count} changement${count > 1 ? 's' : ''}`;
 
@@ -115,7 +116,7 @@ async function requestLeg(from, to, date, time, transportModes) {
     const response = await fetch('/api/itineraries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to, date, time, transportModes }) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
-    Object.assign(leg, { routes: data.routes, warnings: data.warnings || [], lowest: data.lowest });
+    Object.assign(leg, { from: data.from, to: data.to, routes: data.routes, warnings: data.warnings || [], lowest: data.lowest });
   } catch (error) {
     leg.error = error instanceof TypeError || !error.message ? 'Le serveur ne répond pas. Réessayez dans un instant.' : error.message;
   }
@@ -147,6 +148,7 @@ async function searchTrip() {
   if (state.roundTrip) requests.push(requestLeg(to, from, returnInput.value, '08:00', modes));
   state.legs = await Promise.all(requests); state.leg = 0; press($('#legs'), $('#legs button'));
   searchButton.disabled = false; searchButton.textContent = 'Comparer';
+  if (!state.legs[0].error) { fromInput.value = state.legs[0].from; toInput.value = state.legs[0].to; }
   render();
 }
 
@@ -157,7 +159,7 @@ async function loadBoard() {
     if (!departures.length) return;
     $('#board-context').textContent = `Relevés par EasyTrip le ${new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(updated))}. Pour la SNCF, c’est le bas de la fourchette officielle.`;
     $('#departures').replaceChildren(...departures.map(row => {
-      const node = routeRow({ mode: row.mode, name: `${row.origin} → ${row.destination}`, company: `${shortDate(row.travel_date)}, ${row.company}`, start: row.depart, end: row.arrive, time: duration(row.duration), changes: row.transfers, price: row.exact ? euros(row.low) : `dès ${euros(Math.round(row.low))}`, priced: true });
+      const node = routeRow({ mode: row.mode, name: `${shortPlace(row.origin)} → ${shortPlace(row.destination)}`, company: `${shortDate(row.travel_date)}, ${row.company}`, start: row.depart, end: row.arrive, time: duration(row.duration), changes: row.transfers, price: row.exact ? euros(row.low) : `dès ${euros(Math.round(row.low))}`, priced: true });
       node.classList.add('board-row'); node.querySelector('.route-detail').remove();
       const top = node.querySelector('.route-top'); top.removeAttribute('aria-expanded');
       top.addEventListener('click', () => { fromInput.value = row.origin; toInput.value = row.destination; dateInput.value = row.travel_date; timeInput.value = '08:00'; searchTrip(); });
@@ -166,6 +168,41 @@ async function loadBoard() {
     $('#board').hidden = false;
   } catch { /* la section reste masquée : la recherche n'en dépend pas */ }
 }
+
+/* Villes proposées pendant la saisie, avec leur département */
+function setupSuggestions(input) {
+  const box = $(`#${input.id}-list`); let timer; let latest = 0; let active = -1;
+  const close = () => { clearTimeout(timer); latest += 1; active = -1; box.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); };
+  const choose = option => { input.value = option.textContent; close(); };
+  const highlight = index => {
+    const options = [...box.children]; active = (index + options.length) % options.length;
+    options.forEach((option, i) => option.setAttribute('aria-selected', String(i === active)));
+    input.setAttribute('aria-activedescendant', options[active].id);
+  };
+  input.addEventListener('input', () => {
+    close(); const text = input.value.trim(); if (text.length < 2) return;
+    const request = latest;
+    timer = setTimeout(async () => {
+      try {
+        const { places = [] } = await (await fetch(`/api/places?${new URLSearchParams({ q: text })}`)).json();
+        if (request !== latest || !places.length) return; // réponse dépassée par une frappe plus récente
+        box.replaceChildren(...places.map((label, i) => { const option = el('li', '', label); option.id = `${input.id}-option-${i}`; option.setAttribute('role', 'option'); option.setAttribute('aria-selected', 'false'); return option; }));
+        box.hidden = false; input.setAttribute('aria-expanded', 'true');
+      } catch { /* la recherche marche aussi sans proposition */ }
+    }, 250);
+  });
+  input.addEventListener('keydown', event => {
+    if (box.hidden) return;
+    if (event.key === 'ArrowDown') { event.preventDefault(); highlight(active + 1); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); highlight(active < 0 ? -1 : active - 1); }
+    else if (event.key === 'Enter' && active >= 0) { event.preventDefault(); choose(box.children[active]); }
+    else if (event.key === 'Escape') close();
+  });
+  box.addEventListener('mousedown', event => event.preventDefault()); // garde le focus dans le champ
+  box.addEventListener('click', event => { const option = event.target.closest('li'); if (option) choose(option); });
+  input.addEventListener('blur', close); form.addEventListener('submit', close);
+}
+[fromInput, toInput].forEach(setupSuggestions);
 
 form.addEventListener('submit', event => { event.preventDefault(); searchTrip(); });
 $('.swap').addEventListener('click', () => { [fromInput.value, toInput.value] = [toInput.value, fromInput.value]; });

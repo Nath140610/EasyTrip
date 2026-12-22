@@ -56,9 +56,15 @@
         </div>
         <div class="form-grid">
           <div class="places-fields">
-            <label class="field"><span>Départ</span><input id="from" placeholder="Paris" autocomplete="off" enterkeyhint="next" /></label>
+            <div class="place">
+              <label class="field"><span>Départ</span><input id="from" placeholder="Paris" autocomplete="off" enterkeyhint="next" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="from-list" /></label>
+              <ul id="from-list" class="suggestions" role="listbox" aria-label="Villes proposées" hidden></ul>
+            </div>
             <button type="button" class="swap" aria-label="Inverser départ et arrivée"><svg class="ico" aria-hidden="true"><use href="#i-swap"/></svg></button>
-            <label class="field"><span>Arrivée</span><input id="to" placeholder="Lyon" autocomplete="off" enterkeyhint="search" /></label>
+            <div class="place">
+              <label class="field"><span>Arrivée</span><input id="to" placeholder="Lyon" autocomplete="off" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="to-list" /></label>
+              <ul id="to-list" class="suggestions" role="listbox" aria-label="Villes proposées" hidden></ul>
+            </div>
           </div>
           <label class="field"><span>Date</span><input id="date" type="date" /></label>
           <label class="field" id="return-field" hidden><span>Retour</span><input id="return-date" type="date" /></label>

@@ -142,6 +142,16 @@ def lowest(origin: str, destination: str) -> dict | None:
         return None
 
 
+def page(offset: int, limit: int) -> tuple[int, list[dict]]:
+    """Nombre total et relevés les plus récents (panneau staff). Lève si la base est injoignable."""
+    with _connection() as connection:
+        total = connection.execute("SELECT COUNT(*) FROM releves").fetchone()[0]
+        rows = connection.execute(
+            _sql(f"SELECT {', '.join(COLUMNS)} FROM releves ORDER BY seen_at DESC, {', '.join(KEY)} LIMIT ? OFFSET ?"),
+            (limit, offset)).fetchall()
+    return total, [dict(zip(COLUMNS, row)) for row in rows]
+
+
 def get_state(key: str) -> str | None:
     """Lève une exception si la base est injoignable : l'appelant doit le savoir."""
     with _connection() as connection:

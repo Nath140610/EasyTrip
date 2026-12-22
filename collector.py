@@ -8,26 +8,35 @@ chaque, un passage toutes les 6 heures. Les API interrogées sont gratuites et
 partagées. Si le serveur vient de redémarrer (Render gratuit s'endort), il
 regarde la date du dernier passage avant d'en relancer un.
 
-Réglages : COLLECTE=0 pour désactiver, COLLECTE_HEURES pour l'intervalle.
+Elle s'active et se désactive depuis /staff/.
+Réglages : COLLECTE=0 pour la bloquer, COLLECTE_HEURES pour l'intervalle.
 """
 
 from __future__ import annotations
 
 import os
 import threading
-import time
 from datetime import datetime, timedelta
 
 import store
 
+PARIS, LYON, MARSEILLE = "Paris (75)", "Lyon (Rhône, 69)", "Marseille (Bouches-du-Rhône, 13)"
+BORDEAUX = "Bordeaux (Gironde, 33)"
+# Libellés identiques à ceux de places.label() : c'est la clé dans la base.
 ROUTES = [
-    ("Paris", "Lyon"), ("Paris", "Marseille"), ("Paris", "Bordeaux"), ("Paris", "Lille"),
-    ("Paris", "Nantes"), ("Paris", "Strasbourg"), ("Lyon", "Marseille"), ("Bordeaux", "Toulouse"),
+    (PARIS, LYON), (PARIS, MARSEILLE), (PARIS, BORDEAUX), (PARIS, "Lille (Nord, 59)"),
+    (PARIS, "Nantes (Loire-Atlantique, 44)"), (PARIS, "Strasbourg (Bas-Rhin, 67)"),
+    (LYON, MARSEILLE), (BORDEAUX, "Toulouse (Haute-Garonne, 31)"),
 ]
 DAYS_AHEAD = (1, 7)
 KINDS = ("train", "bus")
 PAUSE = 4  # secondes entre deux requêtes
 MAX_FAILURES = 4  # échecs d'affilée avant d'abandonner le passage
+
+
+_stop = threading.Event()     # collecte désactivée depuis le panneau staff
+_wake = threading.Event()     # réveille la boucle sans attendre la prochaine échéance
+_running = threading.Event()  # un passage est en cours
 
 
 def interval_hours() -> float:
@@ -59,17 +68,19 @@ def collect_once(geocode, search, timezone, pause: float = PAUSE) -> int:
             day = datetime.now(timezone).date() + timedelta(days=days)
             departure = datetime(day.year, day.month, day.day, 8, 0, tzinfo=timezone)
             for kind in KINDS:
+                if _stop.is_set():
+                    return saved
                 try:
                     origin, destination = geocode(origin_name), geocode(destination_name)
                     routes = search(origin, destination, departure, kind)
-                    saved += store.save(to_rows(routes, origin["name"], destination["name"], day.isoformat()))
+                    saved += store.save(to_rows(routes, origin["label"], destination["label"], day.isoformat()))
                     failures = 0
                 except Exception as error:  # un trajet en échec ne doit pas arrêter les autres
                     failures += 1
                     print(f"Collecte {origin_name}-{destination_name} ({kind}) : {error}", flush=True)
                     if failures >= MAX_FAILURES:
                         return saved
-                time.sleep(pause)
+                _stop.wait(pause)
     return saved
 
 
@@ -81,21 +92,51 @@ def _seconds_until_due() -> float:
     return max(0.0, (due - store.now()).total_seconds())
 
 
+def is_active() -> bool:
+    """Réglage du panneau staff, conservé dans la base. Lève si elle est injoignable."""
+    return enabled() and store.get_state("collecte_active") != "0"
+
+
+def set_active(active: bool) -> None:
+    store.set_state("collecte_active", "1" if active else "0")
+    if active:
+        _stop.clear()
+    else:
+        _stop.set()  # interrompt aussi un passage en cours
+    _wake.set()
+
+
+def status() -> dict:
+    last = store.get_state("derniere_collecte")
+    return {"active": is_active(), "locked": not enabled(), "running": _running.is_set(), "last": last,
+            "hours": interval_hours(), "permanent": bool(store.DATABASE_URL)}
+
+
 def _loop(geocode, search, timezone) -> None:
     while True:
+        wait = 3600.0
+        _wake.clear()
         try:
-            wait = _seconds_until_due()
-            if wait <= 0:
-                # Noté avant de commencer : un redémarrage en plein passage ne relance pas tout.
-                store.set_state("derniere_collecte", store.now().isoformat())
-                saved = collect_once(geocode, search, timezone)
-                store.prune()
-                print(f"Collecte terminée : {saved} relevés enregistrés.", flush=True)
-                continue
+            if is_active():
+                wait = _seconds_until_due()
+                if wait <= 0:
+                    # Noté avant de commencer : un redémarrage en plein passage ne relance pas tout.
+                    store.set_state("derniere_collecte", store.now().isoformat())
+                    _running.set()
+                    try:
+                        saved = collect_once(geocode, search, timezone)
+                    finally:
+                        _running.clear()
+                    store.prune()
+                    print(f"Collecte {'interrompue' if _stop.is_set() else 'terminée'} : {saved} relevés enregistrés.",
+                          flush=True)
+                    if _stop.is_set():  # à refaire en entier à la réactivation
+                        store.set_state("derniere_collecte", "2000-01-01T00:00:00+00:00")
+                    continue
         except Exception as error:
             print(f"Collecte reportée ({type(error).__name__}).", flush=True)
-            wait = 600
-        time.sleep(min(wait, 3600) + 1)
+            wait = 600.0
+        _wake.wait(min(wait, 3600) + 1)
 
 
 def start(geocode, search, timezone) -> bool:
