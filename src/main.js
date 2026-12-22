@@ -9,7 +9,8 @@ const isoDay = day => `${day.getFullYear()}-${String(day.getMonth() + 1).padStar
 const today = isoDay(new Date());
 dateInput.value = today; dateInput.min = today; returnInput.min = today;
 
-const state = { roundTrip: false, legs: [], leg: 0, sort: 'low' };
+const state = { roundTrip: false, legs: [], leg: 0, sort: 'low', passengers: 1 };
+const MAX_PASSENGERS = 9;
 
 const el = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -25,10 +26,11 @@ const duration = minutes => minutes >= 60 ? `${Math.floor(minutes / 60)} h ${Str
 // « SNCF VOYAGEURS », « FlixBus-eu » : noms bruts des données ouvertes.
 const shortPlace = label => label.replace(/\(.+, (\w+)\)$/, '($1)');
 const companyName = text => String(text || '').replace(/-eu\b/g, '').replace(/\b[A-Z]{5,}\b/g, word => word[0] + word.slice(1).toLowerCase());
+const travellers = count => `${count} voyageur${count > 1 ? 's' : ''}`;
 const changesLabel = count => count === 0 ? 'direct' : `${count} changement${count > 1 ? 's' : ''}`;
 
 /* Ligne commune aux résultats et aux relevés */
-function routeRow({ mode, name, company, start, end, time, changes, price, priced }) {
+function routeRow({ mode, name, company, start, end, time, changes, price, priced, perPerson }) {
   const node = $('#route-template').content.cloneNode(true).firstElementChild;
   node.querySelector('.route-mode use').setAttribute('href', `#${ICONS[mode] || 'i-train'}`);
   node.querySelector('.mode-name').textContent = name;
@@ -37,6 +39,7 @@ function routeRow({ mode, name, company, start, end, time, changes, price, price
   for (let i = 0; i < Math.min(changes, 5); i += 1) node.querySelector('.line').append(el('i'));
   node.querySelector('.duration').textContent = mode === 'train' || mode === 'bus' ? `${time}, ${changesLabel(changes)}` : time;
   const priceNode = node.querySelector('.price'); priceNode.textContent = price; priceNode.classList.toggle('link', !priced);
+  if (perPerson) { const share = node.querySelector('.per-person'); share.textContent = `${perPerson} / pers.`; share.hidden = false; }
   return node;
 }
 
@@ -61,8 +64,8 @@ function sorted(routes) {
 function render() {
   const leg = state.legs[state.leg]; if (!leg) return;
   $('#results-title').textContent = `${leg.from} → ${leg.to}`;
-  const context = [`${longDate(leg.date)}, à partir de ${leg.time}.`.replace(/^./, letter => letter.toUpperCase())];
-  if (leg.lowest) context.push(`Prix le plus bas relevé sur ce trajet : ${euros(leg.lowest.low)} (${companyName(leg.lowest.company)}, ${shortDate(leg.lowest.date)}).`);
+  const context = [`${longDate(leg.date)}, à partir de ${leg.time}${leg.passengers > 1 ? `, prix total pour ${leg.passengers} adultes` : ''}.`.replace(/^./, letter => letter.toUpperCase())];
+  if (leg.lowest) context.push(`Prix le plus bas relevé sur ce trajet${leg.passengers > 1 ? ' pour une personne' : ''} : ${euros(leg.lowest.low)} (${companyName(leg.lowest.company)}, ${shortDate(leg.lowest.date)}).`);
   if (leg.routes.length) context.push(...leg.warnings);
   $('#result-context').textContent = context.join(' ');
   $('#legs').hidden = state.legs.length < 2;
@@ -73,7 +76,7 @@ function render() {
   if (!leg.routes.length) { list.append(message('Aucun trajet trouvé', leg.warnings.join(' ') || 'Essayez une autre heure, une autre date ou un autre moyen de transport.')); return; }
   sorted(leg.routes).forEach((route, index) => {
     const company = route.company || route.booking_name;
-    const node = routeRow({ mode: route.mode, name: route.type.replace(' direct', ''), company, start: route.start, end: route.end, time: route.duration, changes: route.changes ?? 0, price: route.price, priced: route.low != null });
+    const node = routeRow({ mode: route.mode, name: route.type.replace(' direct', ''), company, start: route.start, end: route.end, time: route.duration, changes: route.changes ?? 0, price: route.price, priced: route.low != null, perPerson: route.per_person });
     const top = node.querySelector('.route-top'); const detail = node.querySelector('.route-detail');
     const toggle = open => { detail.hidden = !open; top.setAttribute('aria-expanded', String(open)); };
     top.addEventListener('click', () => toggle(detail.hidden)); toggle(index === 0);
@@ -92,6 +95,7 @@ function openCheckout(leg, route) {
   $('#checkout-hint').textContent = tickets.length > 1
     ? `Ce trajet demande ${tickets.length} billets, chacun sur le site de son vendeur.`
     : `Le site de ${tickets[0].seller} s’ouvre dans un nouvel onglet.`;
+  if (leg.passengers > 1) $('#checkout-hint').textContent += ` Vérifiez que ${leg.passengers} voyageurs y sont bien sélectionnés.`;
   $('#checkout-list').replaceChildren(...tickets.map(ticket => {
     const item = el('li'); const text = el('div'); text.append(el('b', '', ticket.seller), ...ticket.labels.map(label => el('small', '', label)));
     item.append(text, el('b', '', ticket.price));
@@ -110,10 +114,10 @@ function openCheckout(leg, route) {
 }
 checkout.addEventListener('click', event => { if (event.target === checkout) checkout.close(); });
 
-async function requestLeg(from, to, date, time, transportModes) {
-  const leg = { from, to, date, time, routes: [], warnings: [], lowest: null, error: '' };
+async function requestLeg(from, to, date, time, transportModes, passengers) {
+  const leg = { passengers, from, to, date, time, routes: [], warnings: [], lowest: null, error: '' };
   try {
-    const response = await fetch('/api/itineraries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to, date, time, transportModes }) });
+    const response = await fetch('/api/itineraries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to, date, time, transportModes, passengers }) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
     Object.assign(leg, { from: data.from, to: data.to, routes: data.routes, warnings: data.warnings || [], lowest: data.lowest });
@@ -144,8 +148,8 @@ async function searchTrip() {
   $('#results-title').textContent = `${from} → ${to}`; $('#result-context').textContent = 'Lecture des horaires et des prix chez les transporteurs.';
   list.replaceChildren(...[1, 2, 3].map(() => { const row = el('div', 'skeleton'); row.append(el('i'), el('i'), el('i')); return row; }));
   results.scrollIntoView({ block: 'start' });
-  const requests = [requestLeg(from, to, dateInput.value, time, modes)];
-  if (state.roundTrip) requests.push(requestLeg(to, from, returnInput.value, '08:00', modes));
+  const requests = [requestLeg(from, to, dateInput.value, time, modes, state.passengers)];
+  if (state.roundTrip) requests.push(requestLeg(to, from, returnInput.value, '08:00', modes, state.passengers));
   state.legs = await Promise.all(requests); state.leg = 0; press($('#legs'), $('#legs button'));
   searchButton.disabled = false; searchButton.textContent = 'Comparer';
   if (!state.legs[0].error) { fromInput.value = state.legs[0].from; toInput.value = state.legs[0].to; }
@@ -157,7 +161,7 @@ async function loadBoard() {
   try {
     const { departures, updated } = await (await fetch('/api/departures')).json();
     if (!departures.length) return;
-    $('#board-context').textContent = `Relevés par EasyTrip le ${new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(updated))}. Pour la SNCF, c’est le bas de la fourchette officielle.`;
+    $('#board-context').textContent = `Relevés par EasyTrip le ${new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(updated))}. Pour la SNCF, c’est le bas de la fourchette officielle. Prix pour une personne.`;
     $('#departures').replaceChildren(...departures.map(row => {
       const node = routeRow({ mode: row.mode, name: `${shortPlace(row.origin)} → ${shortPlace(row.destination)}`, company: `${shortDate(row.travel_date)}, ${row.company}`, start: row.depart, end: row.arrive, time: duration(row.duration), changes: row.transfers, price: row.exact ? euros(row.low) : `dès ${euros(Math.round(row.low))}`, priced: true });
       node.classList.add('board-row'); node.querySelector('.route-detail').remove();
@@ -211,6 +215,13 @@ $('.trip-type').addEventListener('click', event => {
   press(event.currentTarget, button); state.roundTrip = button.dataset.trip === 'retour'; $('#return-field').hidden = !state.roundTrip;
   if (state.roundTrip && returnInput.value < dateInput.value) returnInput.value = dateInput.value;
 });
+function changePassengers(step) {
+  state.passengers = Math.min(MAX_PASSENGERS, Math.max(1, state.passengers + step));
+  $('#passengers').textContent = travellers(state.passengers);
+  $('#fewer').disabled = state.passengers === 1; $('#more').disabled = state.passengers === MAX_PASSENGERS;
+}
+$('#fewer').addEventListener('click', () => changePassengers(-1));
+$('#more').addEventListener('click', () => changePassengers(1));
 dateInput.addEventListener('change', () => { returnInput.min = dateInput.value; if (returnInput.value && returnInput.value < dateInput.value) returnInput.value = dateInput.value; });
 $('#sort').addEventListener('click', event => { const button = event.target.closest('button'); if (!button) return; press(event.currentTarget, button); state.sort = button.dataset.sort; render(); });
 $('#legs').addEventListener('click', event => { const button = event.target.closest('button'); if (!button) return; press(event.currentTarget, button); state.leg = Number(button.dataset.leg); render(); });

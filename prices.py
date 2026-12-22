@@ -167,8 +167,8 @@ def flix_city_id(name: str) -> str | None:
     return city_id
 
 
-def _flix_rides(from_id: str, to_id: str, day: str) -> list[dict]:
-    key = (from_id, to_id, day)
+def _flix_rides(from_id: str, to_id: str, day: str, passengers: int) -> list[dict]:
+    key = (from_id, to_id, day, passengers)
     with _flix_lock:
         cached = _flix_searches.get(key)
         if cached and time.time() - cached[0] < 300:  # prix en direct : cache de 5 min
@@ -176,7 +176,7 @@ def _flix_rides(from_id: str, to_id: str, day: str) -> list[dict]:
     data = _get_json(f"{FLIX_API}/search/service/v4/search?" + urlencode({
         "from_city_id": from_id, "to_city_id": to_id,
         "departure_date": datetime.fromisoformat(day).strftime("%d.%m.%Y"),
-        "products": json.dumps({"adult": 1}), "currency": "EUR", "locale": "fr",
+        "products": json.dumps({"adult": passengers}), "currency": "EUR", "locale": "fr",
         "search_by": "cities", "include_after_midnight_rides": 1,
     }))
     rides = [ride for trip in data.get("trips", []) for ride in trip.get("results", {}).values()]
@@ -185,14 +185,14 @@ def _flix_rides(from_id: str, to_id: str, day: str) -> list[dict]:
     return rides
 
 
-def flixbus_offer(leg: dict, departure: datetime) -> dict | None:
-    """Prix réel FlixBus du car qui part à cette heure, avec lien d'achat."""
+def flixbus_offer(leg: dict, departure: datetime, passengers: int = 1) -> dict | None:
+    """Prix réel FlixBus du car qui part à cette heure, pour tout le groupe, avec lien d'achat."""
     try:
         from_id = flix_city_id(leg.get("from", {}).get("name"))
         to_id = flix_city_id(leg.get("to", {}).get("name"))
         if not from_id or not to_id:
             return None
-        rides = _flix_rides(from_id, to_id, departure.date().isoformat())
+        rides = _flix_rides(from_id, to_id, departure.date().isoformat(), passengers)
     except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError):
         return None
     wanted = departure.strftime("%Y-%m-%dT%H:%M")
@@ -200,17 +200,18 @@ def flixbus_offer(leg: dict, departure: datetime) -> dict | None:
         if str(ride.get("departure", {}).get("date", "")).startswith(wanted):
             price = ride.get("price", {})
             amount = price.get("total_with_platform_fee") or price.get("total")
-            if ride.get("status") != "available" or amount is None:
-                return {"sold_out": True, "url": flixbus_url(from_id, to_id, departure)}
-            return {"price": float(amount), "seats": ride.get("available", {}).get("seats"),
-                    "url": flixbus_url(from_id, to_id, departure)}
+            seats = ride.get("available", {}).get("seats")
+            url = flixbus_url(from_id, to_id, departure, passengers)
+            if ride.get("status") != "available" or amount is None or (seats is not None and seats < passengers):
+                return {"sold_out": True, "url": url}
+            return {"price": float(amount), "seats": seats, "url": url}
     return None
 
 
-def flixbus_url(from_id: str, to_id: str, departure: datetime) -> str:
+def flixbus_url(from_id: str, to_id: str, departure: datetime, passengers: int = 1) -> str:
     return "https://shop.flixbus.fr/search?" + urlencode({
         "departureCity": from_id, "arrivalCity": to_id,
-        "rideDate": departure.strftime("%d.%m.%Y"), "adult": 1,
+        "rideDate": departure.strftime("%d.%m.%Y"), "adult": passengers,
     })
 
 

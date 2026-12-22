@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Paramètres, EasyTrip</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="staff settings">
+      <header>
+        <a class="brand" href="/"><img class="brand-light" src="/assets/easytrip-logo.svg" alt="EasyTrip" /><img class="brand-dark" src="/assets/easytrip-logo-blanc.svg" alt="EasyTrip" /></a>
+        <h1>Paramètres</h1>
+      </header>
+
+      <section class="panel" aria-labelledby="key-title">
+        <h2 id="key-title">Votre clé API</h2>
+        <p class="secondary">Elle permet à vos propres programmes de lire les horaires et les prix d’EasyTrip, jusqu’à 100 appels par jour.</p>
+
+        <div id="no-key">
+          <button id="create" class="button-primary" type="button">Créer ma clé</button>
+        </div>
+
+        <div id="has-key" hidden>
+          <div class="key-row">
+            <label class="field"><span>Clé</span><input id="key" type="text" readonly spellcheck="false" autocomplete="off" /></label>
+            <button class="button-quiet" type="button" data-copy="key">Copier</button>
+          </div>
+          <div class="usage"><span id="usage-text" class="secondary" aria-live="polite"></span><meter id="usage" min="0" max="100" value="0" aria-label="Appels utilisés aujourd’hui"></meter></div>
+          <p id="temporary" class="secondary" hidden>Le serveur utilise une base temporaire : cette clé cessera de marcher à son prochain redémarrage. Il faudra alors en créer une autre.</p>
+          <p class="secondary">La clé est gardée dans ce navigateur seulement. Copiez-la en lieu sûr et ne la publiez pas.</p>
+          <button id="revoke" class="button-quiet" type="button">Supprimer la clé</button>
+        </div>
+        <p id="error" class="form-error" role="alert" hidden></p>
+      </section>
+
+      <section class="section" aria-labelledby="docs-title">
+        <h2 id="docs-title">Utiliser l’API</h2>
+        <p class="secondary docs-intro">Chaque appel est une requête GET avec votre clé dans l’en-tête <code>Authorization</code>. La réponse est en JSON.</p>
+
+        <article class="panel endpoint">
+          <h3>Rechercher un trajet</h3>
+          <p class="secondary">Horaires et prix en direct. La réponse peut prendre plusieurs secondes.</p>
+          <div class="code"><pre><code id="code-search" data-path="/api/v1/search?from=Paris&amp;to=Lyon&amp;date=DEMAIN&amp;passengers=2"></code></pre><button class="button-quiet" type="button" data-copy="code-search">Copier</button></div>
+          <dl>
+            <div><dt><code>from</code>, <code>to</code></dt><dd>Villes, obligatoires</dd></div>
+            <div><dt><code>date</code></dt><dd>AAAA-MM-JJ, aujourd’hui par défaut</dd></div>
+            <div><dt><code>time</code></dt><dd>HH:MM, 08:00 par défaut</dd></div>
+            <div><dt><code>passengers</code></dt><dd>De 1 à 9, le prix est celui du groupe</dd></div>
+            <div><dt><code>modes</code></dt><dd><code>train,bus,covoiturage,avion</code></dd></div>
+          </dl>
+        </article>
+
+        <article class="panel endpoint">
+          <h3>Lire les prix relevés</h3>
+          <p class="secondary">Prix pour une personne, déjà enregistrés par EasyTrip, du moins cher au plus cher. Réponse immédiate.</p>
+          <div class="code"><pre><code id="code-prices" data-path="/api/v1/prices?from=Paris&amp;to=Lyon"></code></pre><button class="button-quiet" type="button" data-copy="code-prices">Copier</button></div>
+          <dl>
+            <div><dt><code>from</code>, <code>to</code>, <code>date</code></dt><dd>Filtres facultatifs</dd></div>
+            <div><dt><code>limit</code>, <code>offset</code></dt><dd>Pagination, 100 lignes par défaut, 500 au maximum</dd></div>
+          </dl>
+        </article>
+
+        <article class="panel endpoint">
+          <h3>Trouver une ville</h3>
+          <p class="secondary">Noms avec leur département, à réutiliser dans une recherche.</p>
+          <div class="code"><pre><code id="code-places" data-path="/api/v1/places?q=Saint-Denis"></code></pre><button class="button-quiet" type="button" data-copy="code-places">Copier</button></div>
+          <dl><div><dt><code>q</code></dt><dd>Au moins 2 lettres</dd></div></dl>
+        </article>
+
+        <article class="panel endpoint">
+          <h3>Codes d’erreur</h3>
+          <dl>
+            <div><dt><code>400</code></dt><dd>Paramètre absent ou incorrect</dd></div>
+            <div><dt><code>401</code></dt><dd>Clé absente, inconnue ou supprimée</dd></div>
+            <div><dt><code>429</code></dt><dd>Limite du jour atteinte, remise à zéro à minuit</dd></div>
+            <div><dt><code>502</code>, <code>503</code></dt><dd>Transporteur ou serveur indisponible, réessayez plus tard</dd></div>
+          </dl>
+        </article>
+      </section>
+    </main>
+    <script type="module" src="/src/settings.js"></script>
+  </body>
+</html>
