@@ -1,1 +1,3 @@
-# Aucune dépendance externe : bibliothèque standard Python uniquement.
+# Seule dépendance : le pilote PostgreSQL, pour la base sur Render.
+# En local, sans DATABASE_URL, SQLite (inclus dans Python) suffit.
+psycopg[binary]>=3.2,<4

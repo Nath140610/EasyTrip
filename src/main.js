@@ -1,119 +1,217 @@
-window.addEventListener('load', () => window.setTimeout(() => document.body.classList.replace('is-loading', 'is-ready'), 325));
+const $ = selector => document.querySelector(selector);
+const form = $('#recherche'); const fromInput = $('#from'); const toInput = $('#to');
+const dateInput = $('#date'); const returnInput = $('#return-date'); const timeInput = $('#time');
+const searchButton = $('#search'); const results = $('#results'); const list = $('#itineraries');
+const ICONS = { train: 'i-train', bus: 'i-bus', car: 'i-car', plane: 'i-plane' };
 
-const date = document.querySelector('#date');
-const fromInput = document.querySelector('#from');
-const toInput = document.querySelector('#to');
-const timeInput = document.querySelector('#time');
-const container = document.querySelector('#itineraries');
-const template = document.querySelector('#route-template');
-const tripLoader = document.querySelector('#trip-loader');
-const tripLoaderFill = document.querySelector('#trip-loader-fill');
-const searchButton = document.querySelector('#search');
-date.value = new Date().toISOString().slice(0, 10);
+// Date locale : toISOString() donnerait la veille entre minuit et 2 h du matin.
+const isoDay = day => `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+const today = isoDay(new Date());
+dateInput.value = today; dateInput.min = today; returnInput.min = today;
 
-function renderSegment(parent, segment) {
-  const item = document.createElement('div'); item.className = 'segment';
-  const time = document.createElement('div'); time.className = 'segment-time'; time.innerHTML = `<b>${segment.time}</b><span>${segment.end}</span>`;
-  const timeline = document.createElement('div'); timeline.className = 'timeline'; timeline.innerHTML = '<i></i>';
-  const info = document.createElement('div'); info.className = 'segment-info';
-  const heading = document.createElement('div'); const mode = document.createElement('strong'); mode.textContent = segment.mode;
-  const company = document.createElement('span'); company.textContent = segment.company;
-  const places = document.createElement('p'); places.textContent = `${segment.from} → ${segment.to}`;
-  heading.append(mode, company); info.append(heading, places);
-  const buy = document.createElement('div'); buy.className = 'segment-buy'; const cost = document.createElement('b'); cost.textContent = segment.cost;
-  const note = document.createElement('p'); note.className = 'company-note'; const noteTitle = document.createElement('strong'); noteTitle.textContent = `Note ${segment.company}`;
-  note.append(noteTitle, document.createTextNode(segment.note)); buy.append(cost, note); item.append(time, timeline, info, buy); parent.append(item);
+const state = { roundTrip: false, legs: [], leg: 0, sort: 'low' };
+
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const press = (group, active) => group.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button === active)));
+const longDate = value => new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${value}T12:00:00`));
+const shortDate = value => new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(`${value}T12:00:00`));
+const euros = value => new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', minimumFractionDigits: Number.isInteger(value) ? 0 : 2 }).format(value);
+const duration = minutes => minutes >= 60 ? `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}` : `${minutes} min`;
+// « SNCF VOYAGEURS », « FlixBus-eu » : noms bruts des données ouvertes.
+const shortPlace = label => label.replace(/\(.+, (\w+)\)$/, '($1)');
+const companyName = text => String(text || '').replace(/-eu\b/g, '').replace(/\b[A-Z]{5,}\b/g, word => word[0] + word.slice(1).toLowerCase());
+const changesLabel = count => count === 0 ? 'direct' : `${count} changement${count > 1 ? 's' : ''}`;
+
+/* Ligne commune aux résultats et aux relevés */
+function routeRow({ mode, name, company, start, end, time, changes, price, priced }) {
+  const node = $('#route-template').content.cloneNode(true).firstElementChild;
+  node.querySelector('.route-mode use').setAttribute('href', `#${ICONS[mode] || 'i-train'}`);
+  node.querySelector('.mode-name').textContent = name;
+  node.querySelector('.company').textContent = companyName(company);
+  node.querySelector('.start').textContent = start; node.querySelector('.end').textContent = end;
+  for (let i = 0; i < Math.min(changes, 5); i += 1) node.querySelector('.line').append(el('i'));
+  node.querySelector('.duration').textContent = mode === 'train' || mode === 'bus' ? `${time}, ${changesLabel(changes)}` : time;
+  const priceNode = node.querySelector('.price'); priceNode.textContent = price; priceNode.classList.toggle('link', !priced);
+  return node;
 }
 
-function render(routes = null, errorMessage = '') {
-  const from = fromInput.value.trim(); const to = toInput.value.trim(); const requested = timeInput.value || '20:00';
-  const title = document.querySelector('.results-heading h2'); const context = document.querySelector('#result-context'); const count = document.querySelector('#count');
-  container.replaceChildren();
-  if (!from || !to) {
-    title.textContent = 'Où souhaitez-vous aller ?'; context.textContent = 'Saisissez un départ et une arrivée pour rechercher vos itinéraires.'; count.textContent = 'Prêt à comparer vos options';
-    const empty = document.createElement('div'); empty.className = 'empty-state'; empty.innerHTML = '<div>↗</div><h3>Votre prochain voyage commence ici</h3><p>Indiquez vos villes de départ et d’arrivée.</p>';
-    container.append(empty); return;
-  }
-  title.replaceChildren(document.createTextNode(`${from} `), Object.assign(document.createElement('span'), { textContent: '→' }), document.createTextNode(` ${to}`));
-  const day = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long' }).format(new Date(`${date.value}T12:00:00`));
-  const liveResults = Array.isArray(routes) && routes.some(route => route.source === 'transitous' || route.source === 'osrm');
-  const warnings = (routes && routes.warnings) || [];
-  context.textContent = errorMessage || [liveResults
-    ? `Horaires réels du ${day} à partir de ${requested} · prix FlixBus en direct, fourchettes officielles SNCF.`
-    : `Aucun horaire réel trouvé pour le ${day} à partir de ${requested}.`, ...warnings].join(' — ');
-  if (!routes) return;
-  count.textContent = `${routes.length} trajet${routes.length > 1 ? 's' : ''} trouvé${routes.length > 1 ? 's' : ''}`;
-  if (!routes.length) { const empty = document.createElement('div'); empty.className = 'empty-state'; empty.innerHTML = '<div>!</div><h3>Aucun trajet trouvé</h3><p>Essayez une autre heure, une autre date ou d’autres moyens de transport.</p>'; container.append(empty); return; }
-  routes.forEach((route, index) => {
-    const card = template.content.cloneNode(true); const routeCard = card.querySelector('.route-card'); const badge = card.querySelector('.badge'); badge.textContent = route.type; badge.classList.add(route.tone);
-    card.querySelector('.start').textContent = route.start; card.querySelector('.end').textContent = route.end; card.querySelector('.from-place').textContent = from; card.querySelector('.to-place').textContent = to; card.querySelector('.duration').textContent = route.duration; card.querySelector('.price').textContent = route.price;
-    const tickets = route.tickets?.length ? route.tickets : [{ seller: route.booking_name || 'le transporteur', url: route.booking_url || '#', price: route.price, labels: [route.type] }];
-    const buyAll = card.querySelector('.buy-all'); buyAll.firstChild.textContent = tickets.length > 1 ? `Acheter les ${tickets.length} billets ` : `Acheter le billet sur ${tickets[0].seller} `;
-    card.querySelector('.buy-total').textContent = route.price; buyAll.addEventListener('click', () => openCheckout(route, tickets));
-    const segments = card.querySelector('.segments'); route.segments.forEach(segment => renderSegment(segments, segment)); const detail = card.querySelector('.route-detail');
-    if (index !== 0) { detail.hidden = true; routeCard.classList.add('closed'); }
-    card.querySelector('.details').addEventListener('click', () => { detail.hidden = !detail.hidden; routeCard.classList.toggle('closed', detail.hidden); }); container.append(card);
+function segmentRow(segment) {
+  const item = el('li', 'segment');
+  const time = el('div', 'segment-time'); time.append(el('b', '', segment.time), el('span', '', segment.end));
+  const info = el('div'); info.append(el('b', '', [segment.mode, companyName(segment.company)].filter(Boolean).join(' · ')), el('p', '', `${segment.from} → ${segment.to}`));
+  const note = el('div', 'segment-note'); note.append(el('b', '', segment.cost), document.createTextNode(segment.note));
+  item.append(time, info, note); return item;
+}
+
+function message(title, text) {
+  const node = el('div', 'message'); node.append(el('h3', '', title), el('p', '', text)); return node;
+}
+
+function sorted(routes) {
+  const value = route => state.sort === 'changes' ? route.changes ?? 0 : route[state.sort] ?? Infinity;
+  // Infinity - Infinity vaut NaN : on départage alors par la durée.
+  return [...routes].sort((a, b) => (value(a) === value(b) ? a.minutes - b.minutes : value(a) - value(b)));
+}
+
+function render() {
+  const leg = state.legs[state.leg]; if (!leg) return;
+  $('#results-title').textContent = `${leg.from} → ${leg.to}`;
+  const context = [`${longDate(leg.date)}, à partir de ${leg.time}.`.replace(/^./, letter => letter.toUpperCase())];
+  if (leg.lowest) context.push(`Prix le plus bas relevé sur ce trajet : ${euros(leg.lowest.low)} (${companyName(leg.lowest.company)}, ${shortDate(leg.lowest.date)}).`);
+  if (leg.routes.length) context.push(...leg.warnings);
+  $('#result-context').textContent = context.join(' ');
+  $('#legs').hidden = state.legs.length < 2;
+  $('#sort-row').hidden = !leg.routes.length;
+  $('#count').textContent = `${leg.routes.length} trajet${leg.routes.length > 1 ? 's' : ''}`;
+  list.replaceChildren();
+  if (leg.error) { list.append(message('La recherche n’a pas abouti', leg.error)); return; }
+  if (!leg.routes.length) { list.append(message('Aucun trajet trouvé', leg.warnings.join(' ') || 'Essayez une autre heure, une autre date ou un autre moyen de transport.')); return; }
+  sorted(leg.routes).forEach((route, index) => {
+    const company = route.company || route.booking_name;
+    const node = routeRow({ mode: route.mode, name: route.type.replace(' direct', ''), company, start: route.start, end: route.end, time: route.duration, changes: route.changes ?? 0, price: route.price, priced: route.low != null });
+    const top = node.querySelector('.route-top'); const detail = node.querySelector('.route-detail');
+    const toggle = open => { detail.hidden = !open; top.setAttribute('aria-expanded', String(open)); };
+    top.addEventListener('click', () => toggle(detail.hidden)); toggle(index === 0);
+    node.querySelector('.segments').append(...route.segments.map(segmentRow));
+    const buy = node.querySelector('.buy-all');
+    buy.textContent = route.tickets.length > 1 ? `Acheter les ${route.tickets.length} billets` : `Acheter sur ${route.tickets[0].seller}`;
+    buy.addEventListener('click', () => openCheckout(leg, route));
+    list.append(node);
   });
 }
 
-const checkout = document.querySelector('#checkout');
-function openCheckout(route, tickets) {
-  const list = document.querySelector('#checkout-list'); list.replaceChildren();
-  document.querySelector('#checkout-title').textContent = `${fromInput.value.trim()} → ${toInput.value.trim()} · ${route.start}`;
-  document.querySelector('#checkout-hint').textContent = tickets.length > 1
-    ? `Ce trajet demande ${tickets.length} billets chez ${tickets.length} vendeurs différents. Chaque site s’ouvre dans un onglet, prêt pour le paiement.`
-    : `Le site de ${tickets[0].seller} s’ouvre dans un nouvel onglet sur ce trajet, prêt pour le paiement.`;
-  tickets.forEach(ticket => {
-    const item = document.createElement('li');
-    const text = document.createElement('div'); const seller = document.createElement('strong'); seller.textContent = ticket.seller;
-    text.append(seller); ticket.labels.forEach(label => { const line = document.createElement('small'); line.textContent = label; text.append(line); });
-    const price = document.createElement('b'); price.textContent = ticket.price;
-    const pay = Object.assign(document.createElement('a'), { href: ticket.url, target: '_blank', rel: 'noopener noreferrer', className: 'checkout-pay', textContent: `Payer sur ${ticket.seller}` });
-    item.append(text, price, pay); list.append(item);
-  });
-  document.querySelector('#checkout-total').textContent = route.price;
-  document.querySelector('#checkout-blocked').hidden = true;
-  document.querySelector('#checkout-open-all').onclick = () => {
+const checkout = $('#checkout');
+function openCheckout(leg, route) {
+  const { tickets } = route;
+  $('#checkout-title').textContent = `${leg.from} → ${leg.to}${/\d/.test(route.start) ? `, ${route.start}` : ''}`;
+  $('#checkout-hint').textContent = tickets.length > 1
+    ? `Ce trajet demande ${tickets.length} billets, chacun sur le site de son vendeur.`
+    : `Le site de ${tickets[0].seller} s’ouvre dans un nouvel onglet.`;
+  $('#checkout-list').replaceChildren(...tickets.map(ticket => {
+    const item = el('li'); const text = el('div'); text.append(el('b', '', ticket.seller), ...ticket.labels.map(label => el('small', '', label)));
+    item.append(text, el('b', '', ticket.price));
+    if (tickets.length > 1) item.append(Object.assign(el('a', 'checkout-pay', `Payer sur ${ticket.seller}`), { href: ticket.url, target: '_blank', rel: 'noopener noreferrer' }));
+    return item;
+  }));
+  $('#checkout-total').textContent = route.price;
+  $('#checkout-blocked').hidden = true;
+  $('#checkout-open-all').textContent = tickets.length > 1 ? 'Ouvrir tous les sites' : `Continuer sur ${tickets[0].seller}`;
+  $('#checkout-open-all').onclick = () => {
     // Un onglet par vendeur ; certains navigateurs n'autorisent qu'un onglet par clic.
     const opened = tickets.map(ticket => { const tab = window.open(ticket.url, '_blank'); if (tab) tab.opener = null; return tab; });
-    if (tickets.length > 1 && opened.slice(1).some(tab => tab === null)) document.querySelector('#checkout-blocked').hidden = false;
+    if (opened.some(tab => tab === null)) $('#checkout-blocked').hidden = false;
   };
   checkout.showModal();
 }
 checkout.addEventListener('click', event => { if (event.target === checkout) checkout.close(); });
 
-function parseAiRoutes(content) {
-  const json = content.replace(/^```(?:json)?\s*|\s*```$/g, '').trim(); const routes = JSON.parse(json).routes;
-  if (!Array.isArray(routes) || !routes.length) throw new Error('Aucun itinéraire exploitable n’a été généré.');
-  return routes.slice(0, 3).map((route, index) => ({
-    type: String(route.type || ['Meilleur compromis', 'Alternative', 'Autre option'][index]), tone: ['orange', 'dark', 'green'][index] || 'orange', start: String(route.start || '--:--'), end: String(route.end || '--:--'), duration: String(route.duration || 'Non précisée'), price: String(route.price || 'À confirmer'),
-    segments: Array.isArray(route.segments) && route.segments.length ? route.segments.map(segment => ({ time: String(segment.time || '--:--'), end: String(segment.end || '--:--'), mode: String(segment.mode || 'Transport'), company: String(segment.company || 'À confirmer'), from: String(segment.from || fromInput.value.trim()), to: String(segment.to || toInput.value.trim()), cost: String(segment.cost || 'À confirmer'), note: 'Suggestion IA : vérifiez cette information auprès du transporteur avant de réserver.' })) : [{ time: String(route.start || '--:--'), end: String(route.end || '--:--'), mode: 'Transport', company: 'À confirmer', from: fromInput.value.trim(), to: toInput.value.trim(), cost: String(route.price || 'À confirmer'), note: 'Suggestion IA : vérifiez cette information auprès du transporteur avant de réserver.' }]
-  }));
+async function requestLeg(from, to, date, time, transportModes) {
+  const leg = { from, to, date, time, routes: [], warnings: [], lowest: null, error: '' };
+  try {
+    const response = await fetch('/api/itineraries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to, date, time, transportModes }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    Object.assign(leg, { from: data.from, to: data.to, routes: data.routes, warnings: data.warnings || [], lowest: data.lowest });
+  } catch (error) {
+    leg.error = error instanceof TypeError || !error.message ? 'Le serveur ne répond pas. Réessayez dans un instant.' : error.message;
+  }
+  return leg;
 }
 
-async function requestAiRoutes(from, to) {
-  const transportModes = [...document.querySelectorAll('input[name="transport"]:checked')].map(input => input.value);
-  const response = await fetch('/api/itineraries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to, date: date.value, time: timeInput.value || '20:00', transportModes }) });
-  const data = await response.json(); if (!response.ok) throw new Error(data.error || 'La recherche est indisponible.');
-  if (!Array.isArray(data.routes)) return parseAiRoutes(data.content);
-  const routes = data.routes; routes.warnings = data.warnings || [];
-  return routes;
+function formProblem(modes) {
+  if (!fromInput.value.trim()) return [fromInput, 'Indiquez une ville de départ.'];
+  if (!toInput.value.trim()) return [toInput, 'Indiquez une ville d’arrivée.'];
+  if (!dateInput.value) return [dateInput, 'Choisissez une date.'];
+  if (state.roundTrip && (!returnInput.value || returnInput.value < dateInput.value)) return [returnInput, 'Choisissez une date de retour après l’aller.'];
+  if (!modes.length) return [$('input[name=transport]'), 'Gardez au moins un moyen de transport.'];
+  return null;
 }
 
-const wait = milliseconds => new Promise(resolve => window.setTimeout(resolve, milliseconds));
 async function searchTrip() {
-  if (document.body.classList.contains('is-generating')) return;
-  const from = fromInput.value.trim(); const to = toInput.value.trim(); if (!from || !to) { render(); return; }
-  document.body.classList.add('is-generating'); searchButton.disabled = true; tripLoader.hidden = false; tripLoaderFill.style.transition = 'none'; tripLoaderFill.style.width = '0%';
-  await new Promise(resolve => window.requestAnimationFrame(resolve)); tripLoaderFill.style.transition = 'width 500ms linear'; tripLoaderFill.style.width = '100%';
-  const minimumLoadingTime = wait(500);
-  let routes; let errorMessage = '';
-  try { [routes] = await Promise.all([requestAiRoutes(from, to), minimumLoadingTime]); } catch (error) { await minimumLoadingTime; routes = []; errorMessage = error.message || 'La recherche est indisponible.'; }
-  render(routes, errorMessage); tripLoader.hidden = true; searchButton.disabled = false; document.body.classList.remove('is-generating');
+  if (searchButton.disabled) return;
+  const modes = [...document.querySelectorAll('input[name=transport]:checked')].map(input => input.value);
+  const problem = formProblem(modes); const error = $('#form-error');
+  error.hidden = !problem;
+  if (problem) { error.textContent = problem[1]; problem[0].focus(); return; }
+  const from = fromInput.value.trim(); const to = toInput.value.trim(); const time = timeInput.value || '08:00';
+  searchButton.disabled = true; searchButton.textContent = 'Recherche…';
+  results.hidden = false; $('#legs').hidden = true; $('#sort-row').hidden = true;
+  $('#results-title').textContent = `${from} → ${to}`; $('#result-context').textContent = 'Lecture des horaires et des prix chez les transporteurs.';
+  list.replaceChildren(...[1, 2, 3].map(() => { const row = el('div', 'skeleton'); row.append(el('i'), el('i'), el('i')); return row; }));
+  results.scrollIntoView({ block: 'start' });
+  const requests = [requestLeg(from, to, dateInput.value, time, modes)];
+  if (state.roundTrip) requests.push(requestLeg(to, from, returnInput.value, '08:00', modes));
+  state.legs = await Promise.all(requests); state.leg = 0; press($('#legs'), $('#legs button'));
+  searchButton.disabled = false; searchButton.textContent = 'Comparer';
+  if (!state.legs[0].error) { fromInput.value = state.legs[0].from; toInput.value = state.legs[0].to; }
+  render();
 }
 
-function swapCities() { [fromInput.value, toInput.value] = [toInput.value, fromInput.value]; }
-searchButton.addEventListener('click', searchTrip); document.querySelector('.swap').addEventListener('click', () => { swapCities(); searchTrip(); });
-[fromInput, toInput].forEach(input => input.addEventListener('keydown', event => { if (event.key === 'Enter') searchTrip(); }));
-document.querySelectorAll('.trip-type button, .sort-tabs button').forEach(button => button.addEventListener('click', () => { button.parentElement.querySelectorAll('button').forEach(item => item.classList.remove('active', 'selected')); button.classList.add(button.closest('.sort-tabs') ? 'selected' : 'active'); }));
-render();
+/* Prix relevés par la collecte du serveur */
+async function loadBoard() {
+  try {
+    const { departures, updated } = await (await fetch('/api/departures')).json();
+    if (!departures.length) return;
+    $('#board-context').textContent = `Relevés par EasyTrip le ${new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(updated))}. Pour la SNCF, c’est le bas de la fourchette officielle.`;
+    $('#departures').replaceChildren(...departures.map(row => {
+      const node = routeRow({ mode: row.mode, name: `${shortPlace(row.origin)} → ${shortPlace(row.destination)}`, company: `${shortDate(row.travel_date)}, ${row.company}`, start: row.depart, end: row.arrive, time: duration(row.duration), changes: row.transfers, price: row.exact ? euros(row.low) : `dès ${euros(Math.round(row.low))}`, priced: true });
+      node.classList.add('board-row'); node.querySelector('.route-detail').remove();
+      const top = node.querySelector('.route-top'); top.removeAttribute('aria-expanded');
+      top.addEventListener('click', () => { fromInput.value = row.origin; toInput.value = row.destination; dateInput.value = row.travel_date; timeInput.value = '08:00'; searchTrip(); });
+      return node;
+    }));
+    $('#board').hidden = false;
+  } catch { /* la section reste masquée : la recherche n'en dépend pas */ }
+}
+
+/* Villes proposées pendant la saisie, avec leur département */
+function setupSuggestions(input) {
+  const box = $(`#${input.id}-list`); let timer; let latest = 0; let active = -1;
+  const close = () => { clearTimeout(timer); latest += 1; active = -1; box.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); };
+  const choose = option => { input.value = option.textContent; close(); };
+  const highlight = index => {
+    const options = [...box.children]; active = (index + options.length) % options.length;
+    options.forEach((option, i) => option.setAttribute('aria-selected', String(i === active)));
+    input.setAttribute('aria-activedescendant', options[active].id);
+  };
+  input.addEventListener('input', () => {
+    close(); const text = input.value.trim(); if (text.length < 2) return;
+    const request = latest;
+    timer = setTimeout(async () => {
+      try {
+        const { places = [] } = await (await fetch(`/api/places?${new URLSearchParams({ q: text })}`)).json();
+        if (request !== latest || !places.length) return; // réponse dépassée par une frappe plus récente
+        box.replaceChildren(...places.map((label, i) => { const option = el('li', '', label); option.id = `${input.id}-option-${i}`; option.setAttribute('role', 'option'); option.setAttribute('aria-selected', 'false'); return option; }));
+        box.hidden = false; input.setAttribute('aria-expanded', 'true');
+      } catch { /* la recherche marche aussi sans proposition */ }
+    }, 250);
+  });
+  input.addEventListener('keydown', event => {
+    if (box.hidden) return;
+    if (event.key === 'ArrowDown') { event.preventDefault(); highlight(active + 1); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); highlight(active < 0 ? -1 : active - 1); }
+    else if (event.key === 'Enter' && active >= 0) { event.preventDefault(); choose(box.children[active]); }
+    else if (event.key === 'Escape') close();
+  });
+  box.addEventListener('mousedown', event => event.preventDefault()); // garde le focus dans le champ
+  box.addEventListener('click', event => { const option = event.target.closest('li'); if (option) choose(option); });
+  input.addEventListener('blur', close); form.addEventListener('submit', close);
+}
+[fromInput, toInput].forEach(setupSuggestions);
+
+form.addEventListener('submit', event => { event.preventDefault(); searchTrip(); });
+$('.swap').addEventListener('click', () => { [fromInput.value, toInput.value] = [toInput.value, fromInput.value]; });
+$('.trip-type').addEventListener('click', event => {
+  const button = event.target.closest('button'); if (!button) return;
+  press(event.currentTarget, button); state.roundTrip = button.dataset.trip === 'retour'; $('#return-field').hidden = !state.roundTrip;
+  if (state.roundTrip && returnInput.value < dateInput.value) returnInput.value = dateInput.value;
+});
+dateInput.addEventListener('change', () => { returnInput.min = dateInput.value; if (returnInput.value && returnInput.value < dateInput.value) returnInput.value = dateInput.value; });
+$('#sort').addEventListener('click', event => { const button = event.target.closest('button'); if (!button) return; press(event.currentTarget, button); state.sort = button.dataset.sort; render(); });
+$('#legs').addEventListener('click', event => { const button = event.target.closest('button'); if (!button) return; press(event.currentTarget, button); state.leg = Number(button.dataset.leg); render(); });
+loadBoard();

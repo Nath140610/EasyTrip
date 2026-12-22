@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <title>Panneau staff, EasyTrip</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="staff">
+      <header>
+        <a class="brand" href="/"><img class="brand-light" src="/assets/easytrip-logo.svg" alt="EasyTrip" /><img class="brand-dark" src="/assets/easytrip-logo-blanc.svg" alt="EasyTrip" /></a>
+        <h1>Panneau staff</h1>
+      </header>
+
+      <form id="login" class="panel login">
+        <label class="field"><span>Mot de passe</span><input id="password" type="password" autocomplete="current-password" required /></label>
+        <button class="button-primary" type="submit">Ouvrir</button>
+      </form>
+      <p id="error" class="form-error" role="alert" hidden></p>
+
+      <div id="panel" hidden>
+        <section class="panel switch-row">
+          <div>
+            <h2 id="switch-title">Collecte automatique</h2>
+            <p class="secondary" id="switch-status" aria-live="polite"></p>
+          </div>
+          <button id="switch" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="switch-title" aria-describedby="switch-status"></button>
+        </section>
+
+        <section class="section">
+          <div class="section-heading">
+            <div><h2>Données enregistrées</h2><p class="secondary" id="total"></p></div>
+            <button id="refresh" class="button-quiet" type="button">Actualiser</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Trajet</th><th>Date du voyage</th><th>Mode</th><th>Transporteur</th><th>Horaires</th><th class="num">Prix</th><th>Relevé le</th></tr></thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <button id="more" class="button-quiet" type="button" hidden>Afficher la suite</button>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/src/staff.js"></script>
+  </body>
+</html>

@@ -12,3 +12,19 @@ services:
         value: 3.12.7
       - key: BLABLACAR_API_KEY
         sync: false
+      # Mot de passe du panneau /staff/, à saisir dans Render (10 caractères minimum).
+      - key: STAFF_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: easytrip-db
+          property: connectionString
+
+# Petite base des prix relevés. `plan: free` est indispensable : sans lui, Render
+# prend une offre payante. L'offre gratuite expire 30 jours après sa création, et
+# un espace Render n'en autorise qu'une. Sans base, le site marche quand même.
+databases:
+  - name: easytrip-db
+    plan: free
+    region: frankfurt
+    ipAllowList: []
